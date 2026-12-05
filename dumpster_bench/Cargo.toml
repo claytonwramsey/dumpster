@@ -18,7 +18,7 @@ bacon_rajan_cc = "0.4.0"
 fastrand = "2.0.0"
 shredder = "0.2.0"
 shredder_derive = "0.2.0"
-parking_lot = "0.12.3"
+parking_lot = "0.13.0"
 rust-cc = "0.6.2"
 tracing-rc = { version = "0.2.0", default-features = false, features = [
     "sync",
