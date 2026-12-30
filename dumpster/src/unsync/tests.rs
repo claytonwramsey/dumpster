@@ -949,3 +949,21 @@ fn debug_gc() {
 
     assert_eq!(format!("{gc:?}"), "0");
 }
+
+#[test]
+/// `Gc`s inside of garbage cycles must stop being counted once they are destroyed.
+fn collected_gcs_not_counted_as_existing() {
+    struct Cycle(Gc<Self>);
+
+    unsafe impl<V: Visitor> TraceWith<V> for Cycle {
+        fn accept(&self, visitor: &mut V) -> Result<(), ()> {
+            self.0.accept(visitor)
+        }
+    }
+
+    for _ in 0..100 {
+        drop(Gc::new_cyclic(Cycle));
+    }
+    collect();
+    assert_eq!(DUMPSTER.with(|d| d.n_refs_living.get()), 0);
+}

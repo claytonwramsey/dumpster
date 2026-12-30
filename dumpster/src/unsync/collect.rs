@@ -343,6 +343,7 @@ impl Visitor for DropAlloc<'_> {
         let id = AllocationId::from(ptr);
         gc.kill();
 
+        _ = DUMPSTER.try_with(|d| d.n_refs_living.set(d.n_refs_living.get() - 1));
         if self.reachable.contains(&id) {
             unsafe {
                 let cell_ref = &ptr.as_ref().ref_count;
