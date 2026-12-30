@@ -101,7 +101,7 @@ impl Cleanup {
     /// Construct a new cleanup for an allocation.
     fn new<T: Trace + ?Sized>(box_ptr: NonNull<GcBox<T>>) -> Cleanup {
         Cleanup {
-            dfs_fn: apply_visitor!(),
+            dfs_fn: dfs_assist::<T>,
             mark_fn: apply_visitor!(),
             drop_fn: drop_assist::<T>,
             ptr: Erased::new(box_ptr),
@@ -121,6 +121,7 @@ impl Dumpster {
             let mut dfs = Dfs {
                 visited: HashSet::with_capacity(self.to_collect.borrow().len()),
                 ref_graph: HashMap::with_capacity(self.to_collect.borrow().len()),
+                untraceable: HashSet::new(),
             };
 
             for (k, v) in &*self.to_collect.borrow() {
@@ -132,11 +133,9 @@ impl Dumpster {
             let mut mark = Mark {
                 visited: HashSet::with_capacity(dfs.visited.len()),
             };
-            for (id, reachability) in dfs
-                .ref_graph
-                .iter()
-                .filter(|(_, reachability)| reachability.n_unaccounted != 0)
-            {
+            for (id, reachability) in dfs.ref_graph.iter().filter(|(id, reachability)| {
+                reachability.n_unaccounted != 0 || dfs.untraceable.contains(id)
+            }) {
                 mark.visited.insert(*id);
                 (reachability.mark_fn)(reachability.ptr, &mut mark);
             }
@@ -234,6 +233,10 @@ pub(super) struct Dfs {
     visited: HashSet<AllocationId>,
     /// A map from allocation identifiers to information about their reachability.
     ref_graph: HashMap<AllocationId, Reachability>,
+    /// The set of allocations whose references could not all be visited, such as those containing
+    /// a `RefCell` which is mutably borrowed.
+    /// Since we can't trace them when destroying them either, they must be treated as roots.
+    untraceable: HashSet<AllocationId>,
 }
 
 #[derive(Debug)]
@@ -278,8 +281,8 @@ impl Visitor for Dfs {
                 });
             }
         }
-        if self.visited.insert(next_id) {
-            let _ = unsafe { ptr.as_ref() }.value.accept(self);
+        if self.visited.insert(next_id) && unsafe { ptr.as_ref() }.value.accept(self).is_err() {
+            self.untraceable.insert(next_id);
         }
     }
 }
@@ -367,6 +370,19 @@ impl Visitor for DropAlloc<'_> {
                 dealloc(ptr.as_ptr().cast(), layout);
             }
         }
+    }
+}
+
+/// Build the reference graph of all allocations reachable from an allocation, and note whether the
+/// allocation could be traced.
+///
+/// # Safety
+///
+/// `T` must be the same type that `ptr` was created with via [`Erased::new`].
+unsafe fn dfs_assist<T: Trace + ?Sized>(ptr: Erased, visitor: &mut Dfs) {
+    let spec = ptr.specify::<GcBox<T>>();
+    if spec.as_ref().value.accept(visitor).is_err() {
+        visitor.untraceable.insert(AllocationId::from(spec));
     }
 }
 

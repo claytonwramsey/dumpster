@@ -266,6 +266,46 @@ fn double_borrow() {
 }
 
 #[test]
+/// A permanently borrowed `RefCell` makes an allocation untraceable, but it must not break
+/// collection.
+fn collect_leaked_borrow() {
+    static DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+    struct Leaked(RefCell<Option<Gc<Self>>>);
+
+    unsafe impl<V: Visitor> TraceWith<V> for Leaked {
+        fn accept(&self, visitor: &mut V) -> Result<(), ()> {
+            self.0.accept(visitor)
+        }
+    }
+
+    struct Garbage {
+        this: Gc<Self>,
+        leaked: Gc<Leaked>,
+        #[expect(unused)]
+        count: DropCount,
+    }
+
+    unsafe impl<V: Visitor> TraceWith<V> for Garbage {
+        fn accept(&self, visitor: &mut V) -> Result<(), ()> {
+            self.this.accept(visitor)?;
+            self.leaked.accept(visitor)
+        }
+    }
+
+    let leaked = Gc::new(Leaked(RefCell::new(None)));
+    std::mem::forget(leaked.0.borrow_mut());
+    drop(Gc::new_cyclic(|this| Garbage {
+        this,
+        leaked: leaked.clone(),
+        count: DropCount(&DROP_COUNT),
+    }));
+    drop(leaked);
+    collect();
+    assert_eq!(DROP_COUNT.load(Ordering::Relaxed), 1);
+}
+
+#[test]
 #[cfg(feature = "coerce-unsized")]
 fn coerce_array() {
     let gc1: Gc<[u8; 3]> = Gc::new([0, 0, 0]);
