@@ -199,3 +199,47 @@ fn loom_sync_leak_by_creation_in_drop() {
         }
     });
 }
+
+/// Construct an allocation with one reference, which contains no `Gc`s but has already been
+/// delivered to the garbage truck.
+///
+/// Models which use this should only ever have one allocation, since the collector's hash maps
+/// would otherwise have an iteration order which is not reproducible between executions.
+fn new_dirty(drop_count: &'static AtomicUsize) -> Gc<MultiRef> {
+    let gc = Gc::new(MultiRef {
+        refs: Mutex::new(Vec::new()),
+        count: DropCount(drop_count),
+    });
+    // an allocation is only marked dirty if it contains a `Gc` when a reference is dropped
+    gc.refs.lock().push(gc.clone());
+    drop(gc.clone());
+    let inner = gc.refs.lock().pop();
+    drop(inner);
+    collect::deliver_dumpster();
+    gc
+}
+
+#[test]
+/// Accesses to an allocation during a collection must be visible to the collector, even on hardware
+/// with a weak memory model.
+fn loom_access_during_collect_is_visible() {
+    lazy_static! {
+        static ref DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
+    }
+
+    let mut builder = loom::model::Builder::new();
+    builder.preemption_bound = Some(3);
+    builder.check(|| {
+        let original = new_dirty(&DROP_COUNT);
+        let collector = loom::thread::spawn(collect);
+
+        let kept = original.clone();
+        let kept_ref: &MultiRef = &kept;
+        // hide the only counted reference inside the allocation itself
+        kept_ref.refs.lock().push(original);
+        collector.join().unwrap();
+
+        assert_eq!(DROP_COUNT.load(Ordering::Acquire), 0, "use after free");
+        std::mem::forget(kept);
+    });
+}

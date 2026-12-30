@@ -432,6 +432,16 @@ impl GarbageTruck {
     }
 }
 
+/// Get the strong count of an allocation at the time when it is added to the reference graph.
+///
+/// If a `Gc` points to `allocation`, but is not included in the returned strong count, we guarantee
+/// that the newly-cloned `Gc` must have observed the ongoing collection's tag.
+fn count_strong<T: Trace + Send + Sync + ?Sized>(allocation: &GcBox<T>) -> usize {
+    // This must be `Release` for clones and `Acquire` to see the weak references of threads
+    // that are dropping a `Gc`.
+    allocation.strong.fetch_add(0, Ordering::AcqRel)
+}
+
 /// Build out a part of the reference graph, making note of all allocations which are reachable from
 /// the one described in `ptr`.
 ///
@@ -462,7 +472,7 @@ unsafe fn dfs<T: Trace + Send + Sync + ?Sized>(
         box_ref.weak.fetch_sub(1, Ordering::Release);
         return;
     };
-    let strong_count = box_ref.strong.load(Ordering::Acquire);
+    let strong_count = count_strong(box_ref);
     v.insert(AllocationInfo {
         ptr,
         weak_drop_fn: drop_weak_zero::<T>,
@@ -554,7 +564,7 @@ impl Visitor for Dfs<'_> {
             },
             Entry::Vacant(v) => {
                 // This allocation has never been visited by the reference graph builder
-                let strong_count = box_ref.strong.load(Ordering::Acquire);
+                let strong_count = count_strong(box_ref);
                 box_ref.weak.fetch_add(1, Ordering::Acquire);
                 v.insert(AllocationInfo {
                     ptr: Erased::new(ptr),
