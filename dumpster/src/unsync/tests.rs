@@ -623,6 +623,63 @@ fn leak_by_creation_in_drop() {
 }
 
 #[test]
+/// If a destructor run by the collector drops the last outside reference to an allocation, that
+/// allocation must still be freed.
+fn drop_reachable_during_collect() {
+    static DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        static HELD: RefCell<Option<Gc<DropCount>>> = const { RefCell::new(None) };
+    }
+
+    struct ReleaseHeld;
+
+    impl Drop for ReleaseHeld {
+        fn drop(&mut self) {
+            drop(HELD.take());
+        }
+    }
+
+    unsafe impl<V: Visitor> TraceWith<V> for ReleaseHeld {
+        fn accept(&self, _: &mut V) -> Result<(), ()> {
+            Ok(())
+        }
+    }
+
+    struct Garbage {
+        this: Gc<Self>,
+        leaf: Option<Gc<DropCount>>,
+        #[expect(unused)]
+        release: Option<ReleaseHeld>,
+    }
+
+    unsafe impl<V: Visitor> TraceWith<V> for Garbage {
+        fn accept(&self, visitor: &mut V) -> Result<(), ()> {
+            self.this.accept(visitor)?;
+            self.leaf.accept(visitor)
+        }
+    }
+
+    // The outcome depends on the iteration order of a hash map, so try many times.
+    for i in 1..=100 {
+        let leaf = Gc::new(DropCount(&DROP_COUNT));
+        drop(Gc::new_cyclic(|this| Garbage {
+            this,
+            leaf: Some(leaf.clone()),
+            release: None,
+        }));
+        drop(Gc::new_cyclic(|this| Garbage {
+            this,
+            leaf: None,
+            release: Some(ReleaseHeld),
+        }));
+        HELD.set(Some(leaf));
+        collect();
+        collect();
+        assert_eq!(DROP_COUNT.load(Ordering::Relaxed), i);
+    }
+}
+
+#[test]
 #[cfg_attr(miri, ignore = "miri is too slow")]
 #[expect(clippy::too_many_lines)]
 fn unsync_fuzz() {

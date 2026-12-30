@@ -339,12 +339,21 @@ impl Visitor for DropAlloc<'_> {
         let ptr = gc.ptr.get().unwrap();
         let id = AllocationId::from(ptr);
         gc.kill();
+
         if self.reachable.contains(&id) {
             unsafe {
                 let cell_ref = &ptr.as_ref().ref_count;
-                cell_ref.set(NonZeroUsize::new(cell_ref.get().get() - 1).expect(
-                    "reachable allocation cannot be rendered unreachable by deleting lost alloc",
-                ));
+                if let Some(n) = NonZeroUsize::new(cell_ref.get().get() - 1) {
+                    cell_ref.set(n);
+                } else {
+                    // This was reachable when the collection started, but a destructor that we ran
+                    // has since dropped every other reference to it.
+                    _ = DUMPSTER.try_with(|d| d.mark_cleaned(ptr));
+
+                    let layout = Layout::for_value(ptr.as_ref());
+                    drop_in_place(ptr.as_ptr());
+                    dealloc(ptr.as_ptr().cast(), layout);
+                }
             }
             return;
         }
@@ -352,6 +361,7 @@ impl Visitor for DropAlloc<'_> {
         if self.visited.insert(id) {
             unsafe {
                 ptr.as_ref().value.accept(self).unwrap();
+
                 let layout = Layout::for_value(ptr.as_ref());
                 drop_in_place(ptr.as_ptr());
                 dealloc(ptr.as_ptr().cast(), layout);
